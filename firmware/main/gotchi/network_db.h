@@ -35,7 +35,7 @@ public:
     
     // BLE operations
     BLEDeviceInfo* findBLEDevice(const uint8_t* mac);
-    BLEDeviceInfo* addBLEDevice(const uint8_t* mac, int8_t rssi, uint8_t advType);
+    BLEDeviceInfo* addBLEDevice(const uint8_t* mac, int8_t rssi, uint8_t advType, const char* name = nullptr);
     const std::vector<BLEDeviceInfo>& getBLEDevices() const { return _bleDevices; }
     int getBLEDeviceCount() const { return (int)_bleDevices.size(); }
     

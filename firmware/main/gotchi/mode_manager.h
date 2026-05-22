@@ -27,6 +27,9 @@ public:
     
     void update();
     void shutdown();
+    
+    bool startHomeNetConnection();
+    void stopHomeNetConnection();
 
 private:
     void startMode(Mode mode);
@@ -48,6 +51,7 @@ private:
     SemaphoreHandle_t _netifMutex;
     static bool _netifInitialized;
     static esp_netif_t* _apNetifHandle;
+    static esp_netif_t* _staNetifHandle;
 };
 
 ModeManager& getModeManager();

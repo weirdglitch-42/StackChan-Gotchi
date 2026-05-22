@@ -43,8 +43,8 @@ private:
     void parseRMC(const char* fields[], int count);
     
     static const uart_port_t GPS_UART_NUM = UART_NUM_2;
-    static const int GPS_TX_PIN = GPIO_NUM_14;
-    static const int GPS_RX_PIN = GPIO_NUM_13;
+    static const int GPS_TX_PIN = GPIO_NUM_17;
+    static const int GPS_RX_PIN = GPIO_NUM_18;
     static const int GPS_BUF_SIZE = 512;
     
     GPSData _gpsData;

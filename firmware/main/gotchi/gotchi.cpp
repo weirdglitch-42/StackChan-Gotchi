@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <esp_heap_caps.h>
 #include <string.h>
+#include <set>
 
 static const char* TAG = "gotchi";
 
@@ -35,6 +36,10 @@ static bool _huntDisclaimerShown = false;
 static uint16_t _lastTrackedChannels = 0;
 static int _lastTrackedBLECount = 0;
 static uint32_t _lastNetworkSaveTime = 0;
+static uint32_t _lastUptimeMinute = 0;
+static uint32_t _lastNetworkXpTime = 0;
+static uint32_t _lastWardiveCSVSave = 0;
+static std::set<uint64_t> _savedBSSIDs;  // Deduplication for wardrive CSV
 
 static GotchiConfig _config;
 
@@ -141,8 +146,18 @@ void init() {
 
     _startTime = GetHAL().millis();
     _initialized = true;
+    
+    // Apply default startup mode from config
+    Mode startMode = Mode::SCOUT;
+    if (strcmp(_config.defaultMode, "SCOUT") == 0 || strlen(_config.defaultMode) == 0) startMode = Mode::SCOUT;
+    else if (strcmp(_config.defaultMode, "HUNT") == 0) startMode = Mode::HUNT;
+    else if (strcmp(_config.defaultMode, "WARDIVE") == 0) startMode = Mode::WARDIVE;
+    else if (strcmp(_config.defaultMode, "SPECTRUM") == 0) startMode = Mode::SPECTRUM;
+    else if (strcmp(_config.defaultMode, "BLE_SCAN") == 0) startMode = Mode::BLE_SCAN;
+    else if (strcmp(_config.defaultMode, "IDLE") == 0) startMode = Mode::IDLE;
+    setMode(startMode);
 
-    ESP_LOGI(TAG, "StackChan-Gotchi initialized");
+    ESP_LOGI(TAG, "StackChan-Gotchi initialized in %s mode", getModeName(startMode));
 }
 
 void update() {
@@ -154,13 +169,17 @@ void update() {
     uint32_t now = GetHAL().millis();
     uint32_t uptime = (now - _startTime) / 1000;
 
-    // Uptime XP: +1 XP per minute
-    if (uptime % 60 == 0 && uptime > 0) {
-        addXP(1);
+    // Uptime XP: +1 XP per minute (track via minute counter to avoid modulo timing issues)
+    uint32_t uptimeMinutes = uptime / 60;
+    if (uptimeMinutes > _lastUptimeMinute) {
+        int32_t minutesElapsed = uptimeMinutes - _lastUptimeMinute;
+        _lastUptimeMinute = uptimeMinutes;
+        addXP(minutesElapsed * 1);
     }
     
     // Network XP: +1 XP per minute if networks found
-    if (getNetworkDatabase().getNetworksFound() > 0 && (now % 60000) < 100) {
+    if (getNetworkDatabase().getNetworksFound() > 0 && (now - _lastNetworkXpTime) >= 60000) {
+        _lastNetworkXpTime = now;
         addXP(1);
     }
     
@@ -198,6 +217,40 @@ void update() {
         if (now - _lastNetworkSaveTime > 60000) {
             getNetworkDatabase().saveToNVS();
             _lastNetworkSaveTime = now;
+        }
+    }
+    
+    // WARDIVE mode: Save new networks with GPS coordinates to wardrive.csv
+    if (getCurrentMode() == Mode::WARDIVE && hasStorage()) {
+        GPSData gps = getGpsManager().getData();
+        if (gps.valid && gps.fixQuality > 0) {
+            if (_lastWardiveCSVSave == 0) _lastWardiveCSVSave = now;
+            if (now - _lastWardiveCSVSave > 30000) {  // Every 30 seconds
+                _lastWardiveCSVSave = now;
+                auto networks = getNetworkDatabase().getNetworks();
+                int savedCount = 0;
+                for (const auto& net : networks) {
+                    // Build uint64 key from BSSID for deduplication
+                    uint64_t bssidKey = 0;
+                    for (int i = 0; i < 6; i++) {
+                        bssidKey = (bssidKey << 8) | net.bssid[i];
+                    }
+                    if (_savedBSSIDs.find(bssidKey) == _savedBSSIDs.end()) {
+                        _savedBSSIDs.insert(bssidKey);
+                        appendToWardriveCSV(net, gps);
+                        savedCount++;
+                    }
+                }
+                if (savedCount > 0) {
+                    ESP_LOGI(TAG, "WARDIVE: Saved %d new networks with GPS (%.6f, %.6f)",
+                             savedCount, gps.latitude, gps.longitude);
+                }
+            }
+        }
+    } else {
+        // Clear dedup set when leaving WARDIVE mode
+        if (!_savedBSSIDs.empty()) {
+            _savedBSSIDs.clear();
         }
     }
 }
@@ -418,6 +471,10 @@ bool isRogueEnabled() {
     return getConfig().rogueEnabled;
 }
 
+bool isSilentMode() {
+    return getConfig().silentMode;
+}
+
 uint32_t getAchievementsBitmask() {
     return getAchievementSystem().getAchievementsBitmask();
 }
@@ -428,6 +485,74 @@ bool getDailyChallenge(ChallengeInfo& challenge) {
 
 bool completeDailyChallenge() {
     return getAchievementSystem().completeDailyChallenge();
+}
+
+//=============================================================================
+// HOME NETWORK
+//=============================================================================
+const char* getHomeSSID() {
+    return _config.homeSSID;
+}
+
+const char* getHomePassword() {
+    return _config.homePassword;
+}
+
+void setHomeNetwork(const char* ssid, const char* password) {
+    if (ssid) strncpy(_config.homeSSID, ssid, 32);
+    _config.homeSSID[32] = '\0';
+    if (password) strncpy(_config.homePassword, password, 64);
+    _config.homePassword[64] = '\0';
+    updateConfig(_config);
+}
+
+bool startHomeNetConnection() {
+    return getModeManager().startHomeNetConnection();
+}
+
+void stopHomeNetConnection() {
+    getModeManager().stopHomeNetConnection();
+}
+
+bool startWardriveUpload() {
+    ESP_LOGI(TAG, "Starting wardrive upload process...");
+    
+    if (!hasStorage()) {
+        ESP_LOGE(TAG, "No storage available for upload");
+        return false;
+    }
+    
+    const char* csvPath = getWardriveCSVPath();
+    if (!fileExists("/wardrive.csv")) {
+        ESP_LOGW(TAG, "No wardrive.csv to upload");
+        return false;
+    }
+    
+    char result[256];
+    bool wigleOk = false;
+    bool wpasecOk = false;
+    
+    // Upload to WiGLE
+    if (strlen(_config.wigleApiKey) > 0) {
+        ESP_LOGI(TAG, "Uploading to WiGLE...");
+        wigleOk = uploadToWigle("/wardrive.csv", _config.wigleApiKey, _config.wigleUsername, result, sizeof(result));
+        ESP_LOGI(TAG, "WiGLE upload %s: %s", wigleOk ? "OK" : "FAILED", result);
+    }
+    
+    // Upload handshakes to WPA-Sec
+    if (strlen(_config.wpasecKey) > 0) {
+        auto handshakeFiles = getHandshakeFiles();
+        for (const auto& file : handshakeFiles) {
+            char hsPath[128];
+            snprintf(hsPath, sizeof(hsPath), "/handshakes/%s", file);
+            ESP_LOGI(TAG, "Uploading handshake to WPA-Sec: %s", file);
+            wpasecOk = uploadToWpasec(hsPath, _config.wpasecKey, result, sizeof(result));
+            ESP_LOGI(TAG, "WPA-Sec upload %s: %s", wpasecOk ? "OK" : "FAILED", result);
+        }
+        freeHandshakeFiles(handshakeFiles);
+    }
+    
+    return wigleOk || wpasecOk;
 }
 
 }

@@ -7,6 +7,7 @@
 #include <esp_http_server.h>
 #include <string.h>
 #include <stdio.h>
+#include <ArduinoJson.hpp>
 #include "gotchi.h"
 #include "storage.h"
 #include "rogue_manager.h"
@@ -135,14 +136,37 @@ th{color:#00ff88}
       <option value='BLE_SCAN'>BLE_SCAN - Bluetooth</option>
       <option value='ROGUE'>ROGUE - Beacon Spam</option>
       <option value='STATS'>STATS - Statistics</option>
+      <option value='HOME_NET'>HOME_NET - Upload Data</option>
     </select>
     <button onclick='saveConfig()'>Apply Mode</button>
   </div>
   <div class='card'>
+    <p><strong>Network & Upload Settings</strong></p>
+    <p>WiGLE API Key: <input id='wigleApiKey' placeholder='API:HASH'></p>
+    <p>WiGLE Username: <input id='wigleUsername' placeholder='username'></p>
+    <p>WPA-Sec Key: <input id='wpasecKey' placeholder='key'></p>
+    <p>Home SSID: <input id='homeSSID' placeholder='MyWiFi'></p>
+    <p>Home Password: <input id='homePassword' type='password' placeholder='wifi-password'></p>
+    <p><label><input type='checkbox' id='autoWigleUpload'> Auto WiGLE Upload</label></p>
+    <p><label><input type='checkbox' id='autoWpasecUpload'> Auto WPA-Sec Upload</label></p>
+    <button onclick='saveNetworkSettings()'>Save Network Settings</button>
+  </div>
+  <div class='card'>
     <p><strong>Mode Permissions</strong></p>
     <label><input type='checkbox' id='huntEnabled'> Enable HUNT Mode</label><br>
-    <label><input type='checkbox' id='rogueEnabled'> Enable ROGUE Mode</label>
+    <label><input type='checkbox' id='rogueEnabled'> Enable ROGUE Mode</label><br>
+    <label><input type='checkbox' id='silentMode'> Silent Mode (disable servos)</label>
     <button onclick='saveModePermissions()'>Save Permissions</button>
+  </div>
+  <div class='card'>
+    <p><strong>Display Settings</strong></p>
+    <p>Neon Brightness: <input type='range' id='neonBrightness' min='0' max='255' value='255' oninput='document.getElementById("neonVal").textContent=this.value'><span id='neonVal'>255</span></p>
+    <button onclick='saveBrightness()'>Save Brightness</button>
+  </div>
+  <div class='card'>
+    <p><strong>Movement Settings</strong></p>
+    <p>Head Speed: <select id='headSpeed'><option value='0'>Slow</option><option value='1' selected>Normal</option><option value='2'>Fast</option></select></p>
+    <button onclick='saveHeadSpeed()'>Save Speed</button>
   </div>
   <div class='card'>
     <p><strong>Quick Actions</strong></p>
@@ -228,9 +252,24 @@ function restartAP(){location.reload();}
 function saveModePermissions(){
   var huntEnabled=document.getElementById('huntEnabled').checked;
   var rogueEnabled=document.getElementById('rogueEnabled').checked;
+  var silentMode=document.getElementById('silentMode').checked;
   fetch('/api/permissions',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({huntEnabled:huntEnabled,rogueEnabled:rogueEnabled})})
+  body:JSON.stringify({huntEnabled:huntEnabled,rogueEnabled:rogueEnabled,silentMode:silentMode})})
   .then(function(r){return r.json()}).then(function(d){showMessage('Permissions saved',false);})
+  .catch(function(e){showMessage('Error: '+e,true);});
+}
+function saveBrightness(){
+  var val=document.getElementById('neonBrightness').value;
+  fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({neonBrightness:parseInt(val)})})
+  .then(function(r){return r.json()}).then(function(d){showMessage('Brightness set to '+val,false);})
+  .catch(function(e){showMessage('Error: '+e,true);});
+}
+function saveHeadSpeed(){
+  var val=document.getElementById('headSpeed').value;
+  fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({headSpeed:parseInt(val)})})
+  .then(function(r){return r.json()}).then(function(d){showMessage('Speed saved',false);})
   .catch(function(e){showMessage('Error: '+e,true);});
 }
 function updateStats(){
@@ -247,7 +286,7 @@ function updateStats(){
     document.getElementById('statsHS').textContent=d.handshakes;
     document.getElementById('statsPrestige').textContent=d.prestige;
     document.getElementById('statsUptime').textContent=d.uptime;
-    document.getElementById('statsAch').textContent=d.achievements+'/17';
+    document.getElementById('statsAch').textContent=d.achievements+'/'+(d.total||37);
     document.getElementById('sessionXP').textContent='+'+d.sessionXP;
     document.getElementById('sessionTime').textContent=d.sessionTime;
     var nl=document.getElementById('networkList');
@@ -289,20 +328,33 @@ esp_err_t WebManager::rootHandler(httpd_req_t* req) {
 
 esp_err_t WebManager::apiConfigHandler(httpd_req_t* req) {
     if (req->method == HTTP_GET) {
+        GotchiConfig cfg = gotchi::getConfig();
         Stats s = getStats();
-        char json[256];
+        char json[768];
         snprintf(json, sizeof(json), 
-            "{\"mode\":\"%s\",\"level\":%d,\"xp\":%d,\"apActive\":%s}",
+            "{\"mode\":\"%s\",\"level\":%d,\"xp\":%d,\"apActive\":%s,"
+            "\"wigleApiKey\":\"%s\",\"wigleUsername\":\"%s\","
+            "\"wpasecKey\":\"%s\","
+            "\"autoWigleUpload\":%s,\"autoWpasecUpload\":%s,"
+            "\"homeSSID\":\"%s\",\"homePassword\":\"%s\"}",
             getModeName(getCurrentMode()),
             (int)s.level,
             (int)s.xp,
-            isConfigMode() ? "true" : "false");
+            isConfigMode() ? "true" : "false",
+            cfg.wigleApiKey,
+            cfg.wigleUsername,
+            cfg.wpasecKey,
+            cfg.autoWigleUpload ? "true" : "false",
+            cfg.autoWpasecUpload ? "true" : "false",
+            cfg.homeSSID,
+            cfg.homePassword);
         httpd_resp_set_type(req, "application/json");
         httpd_resp_send(req, json, strlen(json));
         return ESP_OK;
     }
     
-    char content[256];
+    // POST: Accept larger payload for full config
+    char content[1024];
     int ret = httpd_req_recv(req, content, sizeof(content) - 1);
     if (ret <= 0) {
         httpd_resp_set_type(req, "application/json");
@@ -311,40 +363,116 @@ esp_err_t WebManager::apiConfigHandler(httpd_req_t* req) {
     }
     content[ret] = '\0';
     
-    ESP_LOGI(TAG, "Config POST received: %s", content);
+    ESP_LOGI(TAG, "Config POST received (%d bytes)", ret);
     
-    // Parse mode from JSON - simple extraction
-    char modeStr[32] = {0};
-    char* modeStart = strstr(content, "\"mode\"");
-    if (modeStart) {
-        modeStart = strchr(modeStart, ':');
+    GotchiConfig cfg = gotchi::getConfig();
+    bool configChanged = false;
+    
+    // Try ArduinoJson parse
+    ArduinoJson::JsonDocument doc;
+    ArduinoJson::DeserializationError error = ArduinoJson::deserializeJson(doc, content);
+    
+    if (!error) {
+        // Mode
+        if (doc["mode"].is<const char*>()) {
+            const char* modeStr = doc["mode"].as<const char*>();
+            Mode m = Mode::IDLE;
+            if (strcmp(modeStr, "SCOUT") == 0) m = Mode::SCOUT;
+            else if (strcmp(modeStr, "HUNT") == 0 && isHuntEnabled()) m = Mode::HUNT;
+            else if (strcmp(modeStr, "WARDIVE") == 0) m = Mode::WARDIVE;
+            else if (strcmp(modeStr, "SPECTRUM") == 0) m = Mode::SPECTRUM;
+            else if (strcmp(modeStr, "BLE_SCAN") == 0) m = Mode::BLE_SCAN;
+            else if (strcmp(modeStr, "ROGUE") == 0 && isRogueEnabled()) m = Mode::ROGUE;
+            else if (strcmp(modeStr, "STATS") == 0) m = Mode::STATS;
+            else if (strcmp(modeStr, "HOME_NET") == 0) m = Mode::HOME_NET;
+            else if (strcmp(modeStr, "CONFIG") == 0) m = Mode::CONFIG;
+            setMode(m);
+        }
+        
+        // WiGLE settings
+        if (doc["wigleApiKey"].is<const char*>()) {
+            strncpy(cfg.wigleApiKey, doc["wigleApiKey"].as<const char*>(), 127);
+            cfg.wigleApiKey[127] = '\0';
+            configChanged = true;
+        }
+        if (doc["wigleUsername"].is<const char*>()) {
+            strncpy(cfg.wigleUsername, doc["wigleUsername"].as<const char*>(), 63);
+            cfg.wigleUsername[63] = '\0';
+            configChanged = true;
+        }
+        if (doc["wpasecKey"].is<const char*>()) {
+            strncpy(cfg.wpasecKey, doc["wpasecKey"].as<const char*>(), 127);
+            cfg.wpasecKey[127] = '\0';
+            configChanged = true;
+        }
+        if (doc["autoWigleUpload"].is<bool>()) {
+            cfg.autoWigleUpload = doc["autoWigleUpload"].as<bool>();
+            configChanged = true;
+        }
+        if (doc["autoWpasecUpload"].is<bool>()) {
+            cfg.autoWpasecUpload = doc["autoWpasecUpload"].as<bool>();
+            configChanged = true;
+        }
+        
+        // Home network settings
+        if (doc["homeSSID"].is<const char*>()) {
+            strncpy(cfg.homeSSID, doc["homeSSID"].as<const char*>(), 32);
+            cfg.homeSSID[32] = '\0';
+            configChanged = true;
+        }
+        if (doc["homePassword"].is<const char*>()) {
+            strncpy(cfg.homePassword, doc["homePassword"].as<const char*>(), 64);
+            cfg.homePassword[64] = '\0';
+            configChanged = true;
+        }
+        
+        // Display settings
+        if (doc["neonBrightness"].is<int>()) {
+            cfg.neonBrightness = doc["neonBrightness"].as<int>();
+            configChanged = true;
+        }
+        if (doc["headSpeed"].is<int>()) {
+            cfg.headSpeed = doc["headSpeed"].as<int>();
+            configChanged = true;
+        }
+        
+        if (configChanged) {
+            gotchi::updateConfig(cfg);
+        }
+    } else {
+        ESP_LOGW(TAG, "JSON parse failed, falling back to simple mode extraction");
+        // Fallback: simple mode extraction
+        char modeStr[32] = {0};
+        char* modeStart = strstr(content, "\"mode\"");
         if (modeStart) {
-            modeStart++;
-            while (*modeStart == ' ' || *modeStart == '"') modeStart++;
-            char* modeEnd = strchr(modeStart, '"');
-            if (modeEnd && (modeEnd - modeStart) < 32) {
-                strncpy(modeStr, modeStart, modeEnd - modeStart);
-                modeStr[modeEnd - modeStart] = '\0';
+            modeStart = strchr(modeStart, ':');
+            if (modeStart) {
+                modeStart++;
+                while (*modeStart == ' ' || *modeStart == '"') modeStart++;
+                char* modeEnd = strchr(modeStart, '"');
+                if (modeEnd && (modeEnd - modeStart) < 32) {
+                    strncpy(modeStr, modeStart, modeEnd - modeStart);
+                    modeStr[modeEnd - modeStart] = '\0';
+                }
             }
+        }
+        if (strlen(modeStr) > 0) {
+            Mode m = Mode::IDLE;
+            if (strcmp(modeStr, "SCOUT") == 0) m = Mode::SCOUT;
+            else if (strcmp(modeStr, "HUNT") == 0 && isHuntEnabled()) m = Mode::HUNT;
+            else if (strcmp(modeStr, "WARDIVE") == 0) m = Mode::WARDIVE;
+            else if (strcmp(modeStr, "SPECTRUM") == 0) m = Mode::SPECTRUM;
+            else if (strcmp(modeStr, "BLE_SCAN") == 0) m = Mode::BLE_SCAN;
+            else if (strcmp(modeStr, "ROGUE") == 0 && isRogueEnabled()) m = Mode::ROGUE;
+            else if (strcmp(modeStr, "STATS") == 0) m = Mode::STATS;
+            else if (strcmp(modeStr, "HOME_NET") == 0) m = Mode::HOME_NET;
+            else if (strcmp(modeStr, "CONFIG") == 0) m = Mode::CONFIG;
+            setMode(m);
         }
     }
     
-    if (strlen(modeStr) > 0) {
-        Mode m = Mode::IDLE;
-        if (strcmp(modeStr, "SCOUT") == 0) m = Mode::SCOUT;
-        else if (strcmp(modeStr, "HUNT") == 0 && isHuntEnabled()) m = Mode::HUNT;
-        else if (strcmp(modeStr, "WARDIVE") == 0) m = Mode::WARDIVE;
-        else if (strcmp(modeStr, "SPECTRUM") == 0) m = Mode::SPECTRUM;
-        else if (strcmp(modeStr, "BLE_SCAN") == 0) m = Mode::BLE_SCAN;
-        else if (strcmp(modeStr, "ROGUE") == 0 && isRogueEnabled()) m = Mode::ROGUE;
-        else if (strcmp(modeStr, "STATS") == 0) m = Mode::STATS;
-        else if (strcmp(modeStr, "CONFIG") == 0) m = Mode::CONFIG;
-        
-        setMode(m);
-    }
-    
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(req, "{\"status\":\"ok\",\"mode\":\"CONFIG\"}", 30);
+    httpd_resp_send(req, "{\"status\":\"ok\"}", 16);
     return ESP_OK;
 }
 
@@ -506,6 +634,7 @@ esp_err_t WebManager::apiPermissionsHandler(httpd_req_t* req) {
     
     bool huntEnabled = false;
     bool rogueEnabled = false;
+    bool silentMode = false;
     
     if (strstr(content, "\"huntEnabled\":true") != nullptr || strstr(content, "\"huntEnabled\": true") != nullptr) {
         huntEnabled = true;
@@ -513,13 +642,17 @@ esp_err_t WebManager::apiPermissionsHandler(httpd_req_t* req) {
     if (strstr(content, "\"rogueEnabled\":true") != nullptr || strstr(content, "\"rogueEnabled\": true") != nullptr) {
         rogueEnabled = true;
     }
+    if (strstr(content, "\"silentMode\":true") != nullptr || strstr(content, "\"silentMode\": true") != nullptr) {
+        silentMode = true;
+    }
     
     GotchiConfig cfg = gotchi::getConfig();
     cfg.huntEnabled = huntEnabled;
     cfg.rogueEnabled = rogueEnabled;
+    cfg.silentMode = silentMode;
     gotchi::updateConfig(cfg);
     
-    ESP_LOGI(TAG, "Permissions saved: hunt=%d, rogue=%d", huntEnabled, rogueEnabled);
+    ESP_LOGI(TAG, "Permissions saved: hunt=%d, rogue=%d, silent=%d", huntEnabled, rogueEnabled, silentMode);
     
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, "{\"status\":\"ok\"}", 16);

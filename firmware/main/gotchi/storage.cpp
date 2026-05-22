@@ -17,6 +17,8 @@
 #include <driver/spi_common.h>
 #include <driver/spi_master.h>
 #include <esp_spiffs.h>
+#include <esp_http_client.h>
+#include <mbedtls/base64.h>
 
 static const char* TAG = "gotchi_storage";
 static bool _sdAvailable = false;
@@ -85,7 +87,7 @@ bool initStorage() {
 
     esp_vfs_fat_mount_config_t mount_config = {
         .format_if_mount_failed = true,
-        .max_files = 5,
+        .max_files = 10,
         .allocation_unit_size = 4096
     };
 
@@ -233,6 +235,17 @@ bool loadConfig(GotchiConfig& config) {
     if (doc["rogueEnabled"].is<bool>()) {
         config.rogueEnabled = doc["rogueEnabled"].as<bool>();
     }
+    if (doc["silentMode"].is<bool>()) {
+        config.silentMode = doc["silentMode"].as<bool>();
+    }
+    if (doc["homeSSID"].is<const char*>()) {
+        strncpy(config.homeSSID, doc["homeSSID"].as<const char*>(), 32);
+        config.homeSSID[32] = '\0';
+    }
+    if (doc["homePassword"].is<const char*>()) {
+        strncpy(config.homePassword, doc["homePassword"].as<const char*>(), 64);
+        config.homePassword[64] = '\0';
+    }
     
     ESP_LOGI(TAG, "Config loaded from JSON");
     return true;
@@ -240,10 +253,6 @@ bool loadConfig(GotchiConfig& config) {
 
 bool saveConfig(const GotchiConfig& config) {
     if (!_sdAvailable) return false;
-    
-    char dir_path[128];
-    snprintf(dir_path, sizeof(dir_path), "%s", MOUNT_POINT);
-    mkdir_recursive(dir_path);
     
     char path[128];
     snprintf(path, sizeof(path), "%s/config.json", MOUNT_POINT);
@@ -264,13 +273,20 @@ bool saveConfig(const GotchiConfig& config) {
     doc["huntDisclaimerShown"] = config.huntDisclaimerShown;
     doc["huntEnabled"] = config.huntEnabled;
     doc["rogueEnabled"] = config.rogueEnabled;
+    doc["silentMode"] = config.silentMode;
+    doc["homeSSID"] = config.homeSSID;
+    doc["homePassword"] = config.homePassword;
     
     // Serialize to string first, then write to file
     std::string jsonStr;
     ArduinoJson::serializeJson(doc, jsonStr);
     
     FILE* f = fopen(path, "w");
-    if (!f) return false;
+    if (!f) {
+        ESP_LOGE(TAG, "Config save failed: can't open %s (errno=%d: %s), flash_type=%s",
+                 path, errno, strerror(errno), _useFlash ? "flash" : "SD");
+        return false;
+    }
     
     fprintf(f, "%s", jsonStr.c_str());
     fclose(f);
@@ -402,17 +418,50 @@ bool saveNetworkToCSV(const NetworkInfo& net, const GPSData& gps) {
     char path[128];
     snprintf(path, sizeof(path), "%s/wardrive.csv", MOUNT_POINT);
     
+    // Check if file exists — write header if new
+    bool isNew = false;
+    FILE* check = fopen(path, "r");
+    if (!check) {
+        isNew = true;
+    } else {
+        fclose(check);
+    }
+    
     FILE* f = fopen(path, "a");
     if (!f) return false;
     
-    fprintf(f, "%s,%02x%02x%02x%02x%02x%02x,%d,%d,%.6f,%.6f,%lu\n",
-        net.ssid,
+    if (isNew) {
+        // WiGLE-compatible CSV header
+        fprintf(f, "MAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,Type\n");
+    }
+    
+    // WiGLE CSV format: MAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,Type
+    // AuthMode: 1=OPEN, 2=WPA, 3=WPA2
+    // Type: WIFI
+    // FirstSeen: ISO 8601 date (use simple format for embedded)
+    char firstSeen[32];
+    snprintf(firstSeen, sizeof(firstSeen), "2026-01-01T00:00:00Z");  // Placeholder — no RTC yet
+    
+    fprintf(f, "%02x:%02x:%02x:%02x:%02x:%02x,%s,%d,%s,%d,%d,%.6f,%.6f,%.1f,%.1f,WIFI\n",
         net.bssid[0], net.bssid[1], net.bssid[2], net.bssid[3], net.bssid[4], net.bssid[5],
-        (int)net.rssi, (int)net.channel,
-        gps.latitude, gps.longitude, (unsigned long)gps.timestamp);
+        net.ssid,
+        (int)net.authMode,
+        firstSeen,
+        (int)net.channel,
+        (int)net.rssi,
+        gps.latitude, gps.longitude,
+        gps.altitude, 30.0f);  // AccuracyMeters: 30 default for consumer GPS
     
     fclose(f);
     return true;
+}
+
+const char* getWardriveCSVPath() {
+    static char _wardrivePath[128] = {0};
+    if (_wardrivePath[0] == '\0') {
+        snprintf(_wardrivePath, sizeof(_wardrivePath), "%s/wardrive.csv", MOUNT_POINT);
+    }
+    return _wardrivePath;
 }
 
 bool saveHandshake(const uint8_t* data, size_t len, const char* ssid, const uint8_t* bssid) {
@@ -491,7 +540,7 @@ bool deleteHandshake(const char* filename) {
     char path[128];
     snprintf(path, sizeof(path), "%s/handshakes/%s", MOUNT_POINT, filename);
     
-    return f_unlink(path) == 0;
+    return unlink(path) == 0;
 }
 
 bool exportWardriveCSV(const std::vector<NetworkInfo>& networks, const char* filename) {
@@ -568,7 +617,7 @@ void rotateLogs() {
             if (stat(path, &st) == 0) {
                 time_t age = time(NULL) - st.st_mtime;
                 if (age > (7 * 24 * 60 * 60)) {
-                    f_unlink(path);
+                    unlink(path);
                 }
             }
         }
@@ -601,16 +650,101 @@ std::vector<char*> getCrackedPasswords() {
     return passwords;
 }
 
-// Stub: WiFi wardrive upload to WiGLE.net
-// TODO: Implement WiGLE API upload
 bool uploadToWigle(const char* csvFile, const char* apiKey, const char* username, char* result, size_t resultLen) {
     if (!_sdAvailable) {
         if (result) snprintf(result, resultLen, "Storage not available");
         return false;
     }
     
-    if (result) snprintf(result, resultLen, "Upload not implemented");
-    return false;
+    char fullPath[256];
+    snprintf(fullPath, sizeof(fullPath), "%s%s", MOUNT_POINT, csvFile);
+    
+    // Check file exists and has content
+    struct stat st;
+    if (stat(fullPath, &st) != 0) {
+        if (result) snprintf(result, resultLen, "CSV file not found");
+        return false;
+    }
+    
+    if (st.st_size < 50) {
+        if (result) snprintf(result, resultLen, "CSV file too small (empty?)");
+        return false;
+    }
+    
+    // Build Basic auth header: base64(APIKEY:)
+    char authRaw[160];
+    snprintf(authRaw, sizeof(authRaw), "%s:", apiKey);  // WiGLE expects "APIKEY:" format
+    char authB64[256];
+    size_t olen = 0;
+    mbedtls_base64_encode((unsigned char*)authB64, sizeof(authB64), &olen, 
+                          (const unsigned char*)authRaw, strlen(authRaw));
+    authB64[olen] = '\0';
+    
+    char authHeader[320];
+    snprintf(authHeader, sizeof(authHeader), "Basic %s", authB64);
+    
+    // Load CSV content into PSRAM buffer
+    FILE* f = fopen(fullPath, "r");
+    if (!f) {
+        if (result) snprintf(result, resultLen, "Cannot open CSV file");
+        return false;
+    }
+    
+    size_t fileSize = st.st_size;
+    char* body = (char*)malloc(fileSize + 1);
+    if (!body) {
+        fclose(f);
+        if (result) snprintf(result, resultLen, "Memory allocation failed");
+        return false;
+    }
+    
+    size_t readLen = fread(body, 1, fileSize, f);
+    fclose(f);
+    body[readLen] = '\0';
+    
+    ESP_LOGI(TAG, "Uploading %zu bytes to WiGLE...", readLen);
+    
+    esp_http_client_config_t clientConfig = {};
+    clientConfig.url = "https://api.wigle.net/api/v2/file/upload";
+    clientConfig.method = HTTP_METHOD_POST;
+    clientConfig.timeout_ms = 30000;
+    clientConfig.is_async = false;
+    
+    esp_http_client_handle_t client = esp_http_client_init(&clientConfig);
+    if (!client) {
+        free(body);
+        if (result) snprintf(result, resultLen, "HTTP client init failed");
+        return false;
+    }
+    
+    esp_http_client_set_header(client, "Authorization", authHeader);
+    esp_http_client_set_header(client, "Content-Type", "text/csv");
+    esp_http_client_set_post_field(client, body, readLen);
+    
+    esp_err_t err = esp_http_client_perform(client);
+    int statusCode = esp_http_client_get_status_code(client);
+    
+    bool success = false;
+    if (err == ESP_OK) {
+        if (statusCode == 200 || statusCode == 204) {
+            success = true;
+            if (result) snprintf(result, resultLen, "OK (HTTP %d)", statusCode);
+        } else if (statusCode == 401) {
+            if (result) snprintf(result, resultLen, "Auth failed (HTTP 401)");
+        } else if (statusCode == 429) {
+            if (result) snprintf(result, resultLen, "Rate limited (HTTP 429)");
+        } else {
+            if (result) snprintf(result, resultLen, "HTTP %d", statusCode);
+        }
+    } else {
+        if (result) snprintf(result, resultLen, "Connection failed: %s", esp_err_to_name(err));
+    }
+    
+    ESP_LOGI(TAG, "WiGLE upload result: %s (HTTP %d)", success ? "OK" : "FAIL", statusCode);
+    
+    esp_http_client_cleanup(client);
+    free(body);
+    return success;
 }
 
 bool ensureDirectory(const char* path) {

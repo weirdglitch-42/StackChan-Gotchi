@@ -42,7 +42,7 @@ void HandshakeParser::completeHandshake(int idx) {
     memcpy(finalHs.clientMac, pending.clientMac, 6);
     finalHs.timestamp = GetHAL().millis();
     finalHs.isComplete = true;
-    finalHs.messagesGot = 0x07;
+    finalHs.messagesGot = 0x0F;  // All 4 messages
     
     if (_capturedHandshakes.size() >= MAX_CAPTURED) {
         _capturedHandshakes.erase(_capturedHandshakes.begin());
@@ -60,25 +60,67 @@ void HandshakeParser::completeHandshake(int idx) {
 
 void HandshakeParser::processEapolFrame(uint8_t* payload, int len, const uint8_t* srcMac, const uint8_t* dstMac,
                                        const char* ssid, const uint8_t* bssid, int8_t rssi) {
-    if (len < 26) return;
+    // The wifi_scanner already stripped the 802.11 header and LLC/SNAP header.
+    // payload[0] = first byte of the EAPOL frame.
+    // Minimum size: 4 (EAPOL hdr) + 95 (EAPOL-Key body) = 99 bytes
     
-    if (payload[0] != 0xAA || payload[1] != 0xAA || payload[2] != 0x03) return;
-    if (payload[3] != 0x88 || payload[4] != 0x01) return;
+    if (len < 99) return;
     
-    uint8_t* eapol = payload + 4;
-    if (eapol[1] != 0x02 && eapol[1] != 0x01) return;
+    // EAPOL header
+    // payload[0] = Protocol Version (1 = 802.1X-2001, 2 = 802.1X-2004)
+    // payload[1] = Packet Type (3 = EAPOL-Key)
+    // payload[2:3] = Packet Body Length
+    if (payload[1] != 0x03) return;  // Must be EAPOL-Key
     
-    uint16_t keyInfo = (eapol[3] << 8) | eapol[4];
-    bool isKeyFrame = (keyInfo & 0x01) != 0;
-    bool hasKeyMic = (keyInfo & 0x100) != 0;
-    bool hasKeyData = (keyInfo & 0x200) != 0;
-    bool isFromAP = (keyInfo & 0x0400) != 0;
+    // EAPOL-Key frame body fields (absolute offsets from payload start)
+    // payload[4]  = Key Descriptor Type (2 = RSN/WPA2, 254 = WPA)
+    // payload[5:6] = Key Information (big-endian, see bit definitions below)
+    // payload[7:8] = Key Length
+    // payload[9:16] = Key Replay Counter
+    // payload[17:48] = Key Nonce (ANonce or SNonce)
+    // payload[49:64] = Key IV
+    // payload[65:72] = Key RSC
+    // payload[73:80] = Reserved
+    // payload[81:96] = Key MIC
+    // payload[97:98] = Key Data Length
+    // payload[99+]  = Key Data
     
-    if (!isKeyFrame) return;
+    uint8_t descType = payload[4];
+    if (descType != 0x02 && descType != 0xFE) return;  // Only WPA2 (RSN) and WPA
     
-    uint16_t keyDataLen = (eapol[6] << 8) | eapol[7];
-    if (keyDataLen > len - 8) return;
+    uint16_t keyInfo = (payload[5] << 8) | payload[6];
     
+    // Key Information bit fields (802.11-2020 Table 12-6 / IEEE 802.11 §12.7.2):
+    // Bit 0-2: Key Descriptor Version (1=ARC4, 2=AES/HMAC-SHA1, 3=AES/AES-128-CMAC)
+    // Bit 3:   Key Type (0=Group, 1=Pairwise)
+    // Bit 4-5: Key Index
+    // Bit 6:   Install (Key is for PTK installation)
+    // Bit 7:   Key ACK (Frame requires acknowledgment / has key data)
+    // Bit 8:   Key MIC (Frame carries a MIC)
+    // Bit 9:   Secure (Frame is encrypted / from authenticator)
+    // Bit 10:  Error (MIC failure indication)
+    // Bit 11:  Request (Station requests 4-way handshake)
+    // Bit 12:  Encrypted Key Data
+    // Bit 13:  SMK Message
+    
+    bool isPairwise = (keyInfo & 0x0008) != 0;  // Bit 3
+    bool install    = (keyInfo & 0x0040) != 0;  // Bit 6
+    bool keyAck     = (keyInfo & 0x0080) != 0;  // Bit 7
+    bool hasKeyMic  = (keyInfo & 0x0100) != 0;  // Bit 8
+    bool secure     = (keyInfo & 0x0200) != 0;  // Bit 9
+    
+    // 4-way handshake message identification (WPA2 RSN):
+    // Message 1 (AP→STA): keyAck=1, keyMic=0, install=0, keyDataLen>0
+    // Message 2 (STA→AP): keyMic=1, secure=0, keyDataLen>0  
+    // Message 3 (AP→STA): keyMic=1, secure=1, keyAck=1, install=1, keyDataLen>0
+    // Message 4 (STA→AP): keyMic=1, secure=0, keyDataLen==0
+    
+    uint16_t keyDataLen = (payload[97] << 8) | payload[98];
+    if (keyDataLen > (uint16_t)(len - 99)) {
+        keyDataLen = 0;  // Safety clamp
+    }
+    
+    // Resolve SSID
     char targetSSID[33] = {0};
     if (ssid && strlen(ssid) > 0) {
         strncpy(targetSSID, ssid, 32);
@@ -92,9 +134,10 @@ void HandshakeParser::processEapolFrame(uint8_t* payload, int len, const uint8_t
         }
     }
     
+    // Create pending handshake entry
     PendingHandshake hs = {};
     memcpy(hs.bssid, bssid, 6);
-    memcpy(hs.clientMac, isFromAP ? dstMac : srcMac, 6);
+    memcpy(hs.clientMac, isPairwise ? (secure ? dstMac : srcMac) : srcMac, 6);
     strncpy(hs.ssid, targetSSID, 32);
     hs.lastSeen = GetHAL().millis();
     hs.hasM1 = false;
@@ -102,35 +145,45 @@ void HandshakeParser::processEapolFrame(uint8_t* payload, int len, const uint8_t
     hs.hasM3 = false;
     hs.hasM4 = false;
     
-    uint8_t* keyData = eapol + 8;
-    
-    bool hasPMKID = false;
-    if (keyDataLen >= 4 && keyData[0] == 0xDD && keyData[1] == 0x16) {
-        for (int i = 0; i < keyDataLen - 8; i++) {
-            if (keyData[i] == 0xDD && keyData[i+1] == 0x14) {
-                hasPMKID = true;
-                ESP_LOGI(TAG, "Detected PMKID for %s!", targetSSID);
-                break;
-            }
-        }
-    }
-    
-    if (!isFromAP && !hasKeyMic && hasKeyData) {
+    // Detect message type
+    if (keyAck && !hasKeyMic && !install && keyDataLen > 0) {
+        // Message 1: AP sends ANonce
         hs.hasM1 = true;
-        if (keyDataLen >= 32) {
-            memcpy(hs.anonce, keyData + 2, 32);
+        if (len >= 49) {
+            memcpy(hs.anonce, &payload[17], 32);
         }
-    } else if (isFromAP && hasKeyMic && hasKeyData) {
+        ESP_LOGD(TAG, "M1: ANonce from %s", targetSSID[0] ? targetSSID : "unknown");
+    }
+    else if (hasKeyMic && !secure && keyDataLen > 0) {
+        // Message 2: Client sends SNonce + MIC
+        hs.hasM2 = true;
+        if (len >= 49) {
+            memcpy(hs.snonce, &payload[17], 32);
+        }
+        if (len >= 97) {
+            memcpy(hs.mic, &payload[81], 16);
+        }
+        ESP_LOGD(TAG, "M2: SNonce+MIC from %s", targetSSID[0] ? targetSSID : "unknown");
+    }
+    else if (hasKeyMic && secure && keyAck && install && keyDataLen > 0) {
+        // Message 3: AP sends GTK + MIC
         hs.hasM3 = true;
-        hs.hasM1 = true;
-    } else if (!isFromAP && hasKeyMic && !hasKeyData) {
-        if (hasPMKID) {
-            hs.hasM3 = true;
-        }
+        ESP_LOGD(TAG, "M3: GTK+MIC for %s", targetSSID[0] ? targetSSID : "unknown");
+    }
+    else if (hasKeyMic && !secure && keyDataLen == 0) {
+        // Message 4: Client ACK
+        hs.hasM4 = true;
+        ESP_LOGD(TAG, "M4: ACK for %s", targetSSID[0] ? targetSSID : "unknown");
+    }
+    else {
+        // Unknown or retransmitted frame
+        return;
     }
     
+    // Find or create pending handshake
     int idx = findPendingHandshake(bssid, hs.clientMac);
     if (idx >= 0) {
+        // Merge new message flags with existing entry
         if (hs.hasM1) _pendingHandshakes[idx].hasM1 = true;
         if (hs.hasM2) _pendingHandshakes[idx].hasM2 = true;
         if (hs.hasM3) _pendingHandshakes[idx].hasM3 = true;
@@ -139,12 +192,21 @@ void HandshakeParser::processEapolFrame(uint8_t* payload, int len, const uint8_t
     } else if (_pendingHandshakes.size() < MAX_PENDING) {
         _pendingHandshakes.push_back(hs);
         idx = _pendingHandshakes.size() - 1;
+    } else {
+        ESP_LOGW(TAG, "Max pending handshakes reached, dropping frame");
+        return;
     }
     
-    if (idx >= 0 && _pendingHandshakes[idx].hasM1 && 
-        (_pendingHandshakes[idx].hasM2 || _pendingHandshakes[idx].hasM3)) {
-        getNetworkDatabase().markNetworkHasCapture(bssid);
-        completeHandshake(idx);
+    // Check for complete handshake (M1+M2 or M1+M2+M3 or full M1+M2+M3+M4)
+    if (idx >= 0) {
+        auto& phs = _pendingHandshakes[idx];
+        if (phs.hasM1 && (phs.hasM2 || phs.hasM3)) {
+            ESP_LOGI(TAG, "Handshake captured for %s: M1=%d M2=%d M3=%d M4=%d [BSSID %02X:%02X:%02X:%02X:%02X:%02X]",
+                     phs.ssid, phs.hasM1, phs.hasM2, phs.hasM3, phs.hasM4,
+                     phs.bssid[0], phs.bssid[1], phs.bssid[2], phs.bssid[3], phs.bssid[4], phs.bssid[5]);
+            getNetworkDatabase().markNetworkHasCapture(bssid);
+            completeHandshake(idx);
+        }
     }
 }
 

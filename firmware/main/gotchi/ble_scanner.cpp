@@ -123,7 +123,7 @@ static int ble_gap_event_cb(ble_gap_event* event, void* arg) {
             snprintf(device.name, 33, "Unknown_%02X%02X", device.mac[4], device.mac[5]);
         }
         
-        db.addBLEDevice(device.mac, device.rssi, device.advType);
+        db.addBLEDevice(device.mac, device.rssi, device.advType, device.name);
         ESP_LOGI(TAG, "BLE: %s RSSI:%d", device.name, device.rssi);
     }
     return 0;

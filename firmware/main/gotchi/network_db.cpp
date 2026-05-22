@@ -56,6 +56,7 @@ NetworkInfo* NetworkDatabase::addNetwork(const char* ssid, const uint8_t* bssid,
     net.isHidden = false;
     net.hasCapture = false;
     net.lastSeen = 0;
+    net.authMode = 3;  // Default: WPA2 (most common)
     
     _networks.push_back(net);
     _networksFound++;
@@ -112,8 +113,9 @@ BLEDeviceInfo* NetworkDatabase::findBLEDevice(const uint8_t* mac) {
     return nullptr;
 }
 
-BLEDeviceInfo* NetworkDatabase::addBLEDevice(const uint8_t* mac, int8_t rssi, uint8_t advType) {
+BLEDeviceInfo* NetworkDatabase::addBLEDevice(const uint8_t* mac, int8_t rssi, uint8_t advType, const char* name) {
     if (_bleDevices.size() >= MAX_BLE_DEVICES) {
+        ESP_LOGW(TAG, "BLE device limit reached (%d), dropping device", MAX_BLE_DEVICES);
         return nullptr;
     }
     
@@ -122,7 +124,13 @@ BLEDeviceInfo* NetworkDatabase::addBLEDevice(const uint8_t* mac, int8_t rssi, ui
     dev.rssi = rssi;
     dev.advType = advType;
     dev.lastSeen = 0;
-    dev.name[0] = '\0';
+    
+    if (name && name[0]) {
+        strncpy(dev.name, name, 32);
+        dev.name[32] = '\0';
+    } else {
+        dev.name[0] = '\0';
+    }
     
     _bleDevices.push_back(dev);
     

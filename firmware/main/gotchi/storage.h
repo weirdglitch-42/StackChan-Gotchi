@@ -29,6 +29,9 @@ struct GotchiConfig {
     bool huntDisclaimerShown;
     bool huntEnabled;
     bool rogueEnabled;
+    bool silentMode;
+    char homeSSID[33];
+    char homePassword[65];
     
     GotchiConfig() {
         strcpy(defaultMode, "SCOUT");
@@ -46,6 +49,9 @@ struct GotchiConfig {
         huntDisclaimerShown = false;
         huntEnabled = false;
         rogueEnabled = false;
+        silentMode = false;
+        homeSSID[0] = '\0';
+        homePassword[0] = '\0';
     }
 };
 
@@ -82,5 +88,6 @@ bool ensureDirectory(const char* path);
 bool fileExists(const char* path);
 int64_t getFileSize(const char* path);
 int64_t getStorageFreeSpace();
+const char* getWardriveCSVPath();
 
 }

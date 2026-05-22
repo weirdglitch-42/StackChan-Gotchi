@@ -109,9 +109,17 @@ void AppGotchi::onOpen() {
     GetStackChan().leftNeonLight().setColor(0x00, 0xFF, 0x88);
     GetStackChan().rightNeonLight().setColor(0x00, 0xFF, 0x88);
 
-    if (GetStackChan().hasMotion()) {
-        mclog::tagInfo(getAppInfo().name, "Moving head to home position...");
-        GetStackChan().motion().goHome(400);
+    // Check silent mode - disable servos if enabled
+    if (gotchi::isSilentMode()) {
+        if (GetStackChan().hasMotion()) {
+            GetStackChan().motion().setTorqueEnabled(false);
+        }
+        mclog::tagInfo(getAppInfo().name, "Silent mode active - servos disabled");
+    } else {
+        if (GetStackChan().hasMotion()) {
+            mclog::tagInfo(getAppInfo().name, "Moving head to home position...");
+            GetStackChan().motion().goHome(400);
+        }
     }
 
     mclog::tagInfo(getAppInfo().name, "Gotchi awake!");

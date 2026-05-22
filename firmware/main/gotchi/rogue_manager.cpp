@@ -44,12 +44,10 @@ void RogueManager::setTargetNetwork(const char* ssid, const uint8_t* bssid, uint
     _target.valid = true;
     _autoMode = false;
     
-    ESP_LOGI(TAG, "Target set: %s (ch:%d)", _target.ssid, _target.channel);
-    for (int i = 0; i < 6; i++) {
-        printf("%02X", _target.bssid[i]);
-        if (i < 5) printf(":");
-    }
-    printf("\n");
+    ESP_LOGI(TAG, "Target set: %s (ch:%d) BSSID: %02X:%02X:%02X:%02X:%02X:%02X",
+             _target.ssid, _target.channel,
+             _target.bssid[0], _target.bssid[1], _target.bssid[2],
+             _target.bssid[3], _target.bssid[4], _target.bssid[5]);
 }
 
 void RogueManager::autoSelectStrongest(const std::vector<NetworkInfo>& networks) {

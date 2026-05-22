@@ -10,13 +10,16 @@
 #include "rogue_manager.h"
 #include "web_manager.h"
 #include "mode.h"
+#include "storage.h"
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <esp_event.h>
 #include <esp_log.h>
 #include <hal/hal.h>
+#include <string.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <freertos/event_groups.h>
 
 static const char* TAG = "mode_manager";
 
@@ -24,6 +27,10 @@ namespace gotchi {
 
 bool ModeManager::_netifInitialized = false;
 esp_netif_t* ModeManager::_apNetifHandle = nullptr;
+esp_netif_t* ModeManager::_staNetifHandle = nullptr;
+static EventGroupHandle_t _wifiEventGroup = nullptr;
+static const int WIFI_CONNECTED_BIT = BIT0;
+static const int WIFI_FAIL_BIT = BIT1;
 
 ModeManager::ModeManager() 
     : _currentMode(Mode::IDLE), _currentMood(Mood::NEUTRAL),
@@ -244,6 +251,8 @@ void ModeManager::stopRogueMode() {
     
     esp_wifi_stop();
     vTaskDelay(pdMS_TO_TICKS(100));
+    esp_wifi_deinit();
+    vTaskDelay(pdMS_TO_TICKS(100));
     
     ESP_LOGI(TAG, "ROGUE mode stopped");
 }
@@ -343,26 +352,24 @@ void ModeManager::stopConfigMode() {
         return;
     }
     
-    _configModeActive = false;
-    
-    // First stop the web server (most important to prevent crashes)
+    // Stop the web server first - prevents any new HTTP requests from arriving
     getWebManager().stop();
-    
-    // Small delay to let any pending HTTP requests complete
     vTaskDelay(pdMS_TO_TICKS(100));
     
-    // Now safely delete the config task
-    // Only attempt deletion if handle appears valid (not null, not obviously invalid)
-    if (_configTaskHandle != nullptr && _configTaskHandle != (TaskHandle_t)0x1) {
-        // Try to delete - if it's already invalid, the task delete will handle it
-        vTaskDelete(_configTaskHandle);
-        ESP_LOGI(TAG, "Config task deleted");
-    } else {
-        ESP_LOGI(TAG, "Config task handle invalid or null, skipping delete");
-    }
+    // Signal the config task to exit its polling loop.
+    // The task calls vTaskDelete(NULL) when it sees _configModeActive == false,
+    // so we must NOT call vTaskDelete() on the handle ourselves.
+    // Just wait long enough for the task to self-delete (polls every 1000ms).
+    _configModeActive = false;
+    vTaskDelay(pdMS_TO_TICKS(1200));  // 1000ms poll interval + 200ms margin
+    
+    // Task has self-deleted by now; clear the stale handle
     _configTaskHandle = nullptr;
     
+    // Shut down WiFi AP
     esp_wifi_stop();
+    vTaskDelay(pdMS_TO_TICKS(100));
+    esp_wifi_deinit();
     vTaskDelay(pdMS_TO_TICKS(100));
     
     ESP_LOGI(TAG, "CONFIG mode stopped");

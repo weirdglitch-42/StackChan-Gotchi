@@ -27,7 +27,8 @@ enum class Mode {
     BLE_SCAN,
     ROGUE,
     STATS,
-    CONFIG
+    CONFIG,
+    HOME_NET
 };
 
 enum class Mood {
@@ -50,6 +51,7 @@ struct NetworkInfo {
     bool isHidden;
     bool hasCapture;
     uint32_t lastSeen;
+    uint8_t authMode;  // 1=OPEN, 2=WPA, 3=WPA2 (default: WPA2)
 };
 
 struct HandshakeInfo {
@@ -221,5 +223,15 @@ bool shouldShowHuntDisclaimer();
 void acknowledgeHuntDisclaimer();
 bool isHuntEnabled();
 bool isRogueEnabled();
+bool isSilentMode();
 
+//=============================================================================
+// HOME NETWORK
+//=============================================================================
+bool startHomeNetConnection();
+void stopHomeNetConnection();
+const char* getHomeSSID();
+const char* getHomePassword();
+void setHomeNetwork(const char* ssid, const char* password);
+bool startWardriveUpload();
 }
