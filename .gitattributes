@@ -1,0 +1,9 @@
+# Normalize line endings - this repo is always LF
+* text=auto eol=lf
+
+# Binaries
+*.bin binary
+*.png binary
+*.jpg binary
+*.ogg binary
+*.webp binary
