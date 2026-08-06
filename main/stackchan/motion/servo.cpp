@@ -30,6 +30,7 @@ void Servo::init()
     apply_default_spring_options();
 
     _angle_anim.teleport(getCurrentAngle());
+    _last_commanded_angle = getCurrentAngle();
     update();
 
     setTorqueEnabled(false);
@@ -46,13 +47,13 @@ void Servo::update()
     // Apply animation
     if (!_angle_anim.done()) {
         _angle_anim.updateWithDelta(0.02f);  // Fixed delta time for consistency
-        set_angle_impl(static_cast<int>(_angle_anim.directValue()));
+        set_angle_impl(static_cast<int>(clamp_to_rate(_angle_anim.directValue())));
     }
 
     // Snap to target angle when animation ends
     else if (_snap_to_target_on_rest) {
         _snap_to_target_on_rest = false;
-        set_angle_impl(_angle_anim.end);
+        set_angle_impl(static_cast<int>(clamp_to_rate(_angle_anim.end)));
     }
 
     // Auto release torque on rest
@@ -121,6 +122,18 @@ void Servo::stop_motion_at_angle(int angle)
     angle = uitk::clamp(angle, _angle_limit.x, _angle_limit.y);
     _angle_anim.teleport(angle);
     _snap_to_target_on_rest = false;
+}
+
+float Servo::clamp_to_rate(float angle)
+{
+    const float delta = angle - _last_commanded_angle;
+    if (delta > _max_angle_delta_per_tick) {
+        angle = _last_commanded_angle + _max_angle_delta_per_tick;
+    } else if (delta < -_max_angle_delta_per_tick) {
+        angle = _last_commanded_angle - _max_angle_delta_per_tick;
+    }
+    _last_commanded_angle = angle;
+    return angle;
 }
 
 uitk::SpringOptions_t Servo::map_speed_to_spring_options(int speed)

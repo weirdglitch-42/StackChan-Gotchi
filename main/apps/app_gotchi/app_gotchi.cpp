@@ -432,8 +432,11 @@ void AppGotchi::updateHeadAnimation() {
             _headYawOffset = (int16_t)(sin(now / 600.0) * yawRange);
             _headPitchOffset = (now / 1200 % 2) ? 20 : -20;
         } else if (_currentMode == gotchi::Mode::ROGUE) {
-            // Fast sweeping head during beacon spam
-            _headYawOffset = (int16_t)((now / 200 % 8) - 4) * 80;
+            // Fast sweeping head during beacon spam (retarget every 400ms -
+            // slower than the 200ms original so the spring can settle between
+            // targets; the servo rate clamp in Servo::update() bounds the
+            // actual angular velocity either way)
+            _headYawOffset = (int16_t)((now / 400 % 8) - 4) * 80;
             _headPitchOffset = (now / 400 % 2) ? 15 : -15;
         }
     }

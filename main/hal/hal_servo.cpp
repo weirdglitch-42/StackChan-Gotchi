@@ -350,7 +350,15 @@ void Hal::servo_init()
     pitch_servo_config.rawPosLimit            = Vector2i(0, 1000);
     pitch_servo_config.settingNs              = "servo";
     pitch_servo_config.settingZeroPositionKey = "zero_pos_2";
-    pitch_servo_config.enableStallProtection  = true;
+    // Stall protection is DISABLED for the gotchi: its head animation
+    // re-issues targets every 200-500ms, faster than the upstream stall
+    // detector's confirmation window. During normal moves the servo shows
+    // "position stuck for a few samples while current spikes" (acceleration
+    // lag), which the detector reads as a stall -> it shrinks the runtime
+    // position limit and the head starts pressing against it. The invalid
+    // position read guard above stays enabled. Re-enable only with
+    // thresholds tuned for rapid retargeting.
+    pitch_servo_config.enableStallProtection  = false;
 
     auto yaw_servo   = std::make_unique<ScsServo>(yaw_servo_config);
     auto pitch_servo = std::make_unique<ScsServo>(pitch_servo_config);

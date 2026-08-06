@@ -179,6 +179,19 @@ protected:
     void update_angle_anim_target(int angle);
     void stop_motion_at_angle(int angle);
     uitk::SpringOptions_t map_speed_to_spring_options(int speed);
+
+    /**
+     * @brief Max commanded angle change per update tick (angle units).
+     *
+     * Caps the head's angular velocity regardless of spring parameters or
+     * how often targets are re-issued. Without this, a fast retarget (or
+     * retargets arriving faster than the spring settles) lets the animation
+     * command the servos at several hundred degrees per second.
+     */
+    float _max_angle_delta_per_tick = 20.0f;  // ~100 deg/s at 50Hz
+    float _last_commanded_angle     = 0.0f;
+
+    float clamp_to_rate(float angle);
 };
 
 }  // namespace stackchan::motion
