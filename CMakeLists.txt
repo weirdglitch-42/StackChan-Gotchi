@@ -8,5 +8,15 @@ add_definitions(-DFIRMWARE_VERSION=\"${PROJECT_VER}\")
 # Add this line to disable the specific warning
 add_compile_options(-Wno-missing-field-initializers)
 
+# Auto-load a local sdkconfig overlay (git-ignored) when present. Lets local
+# builds pin per-deployment values without touching committed defaults.
+# (Adopted from upstream M5Stack/StackChan commit 5bda3e4.)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults.local")
+    set(SDKCONFIG_DEFAULTS
+        "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults;${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults.local"
+        CACHE STRING "ESP-IDF sdkconfig default files (auto-extended with local overlay)" FORCE)
+    message(STATUS "gotchi: detected sdkconfig.defaults.local, applying overlay")
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(gotchi)
