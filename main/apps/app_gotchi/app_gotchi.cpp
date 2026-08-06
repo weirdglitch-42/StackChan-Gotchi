@@ -52,7 +52,10 @@ void AppGotchi::onOpen() {
     avatar->init(lv_screen_active());
     GetStackChan().attachAvatar(std::move(avatar));
 
-    view::create_home_indicator([&]() { close(); }, 0x00FF88, 0x003320);
+    // This is a standalone single-app firmware — there is no launcher to
+    // return to, so the swipe-to-close gesture would leave a blank screen.
+    // The home indicator is shown for UI consistency but close() is a no-op.
+    view::create_home_indicator([]() { /* no-op: standalone has no launcher */ }, 0x00FF88, 0x003320);
     view::create_status_bar(0x00FF88, 0x003320);
 
     _statsLabel = std::make_unique<uitk::lvgl_cpp::Label>(lv_screen_active());
