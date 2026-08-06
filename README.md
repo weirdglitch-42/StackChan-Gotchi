@@ -77,6 +77,13 @@ fork of [M5Stack/StackChan](https://github.com/M5Stack/StackChan) firmware v1.4.
 HAL/stackchan/mooncake layers are upstream M5Stack code kept under their
 original MIT licenses. See LICENSE files in each directory.
 
+## Monorepo archive
+
+The pre-standalone monorepo (Go server, Flutter companion app, ESP-NOW remote,
+and the gotchi embedded in the StackChan launcher firmware) is preserved on
+the `monorepo` branch of this repository (tip `daac836`). It is not built or
+maintained; the standalone firmware in `main/` is the only supported code.
+
 ## Legal
 
 For educational and security research purposes only. Only test networks you
